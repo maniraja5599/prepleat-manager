@@ -468,7 +468,7 @@ function PaymentsPage() {
       });
     });
 
-    return list.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 50);
+    return list.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   }, [payments, extraIncomes, expenses, customers, bookings]);
 
   // Chronological monthly groupings of income vs expense since day 1
@@ -486,7 +486,9 @@ function PaymentsPage() {
     const monthlyMap = new Map<string, { monthStr: string; amount: number; expense: number }>();
 
     payments.forEach((p) => {
+      if (!p.date) return;
       const d = parseISO(p.date);
+      if (Number.isNaN(d.getTime())) return;
       const key = format(d, "yyyy-MM");
       const current = monthlyMap.get(key) || {
         monthStr: format(d, "MMM yy"),
@@ -498,7 +500,9 @@ function PaymentsPage() {
     });
 
     extraIncomes.forEach((e) => {
+      if (!e.date) return;
       const d = parseISO(e.date);
+      if (Number.isNaN(d.getTime())) return;
       const key = format(d, "yyyy-MM");
       const current = monthlyMap.get(key) || {
         monthStr: format(d, "MMM yy"),
@@ -510,7 +514,9 @@ function PaymentsPage() {
     });
 
     expenses.forEach((x) => {
+      if (!x.date) return;
       const d = parseISO(x.date);
+      if (Number.isNaN(d.getTime())) return;
       const key = format(d, "yyyy-MM");
       const current = monthlyMap.get(key) || {
         monthStr: format(d, "MMM yy"),
@@ -523,7 +529,8 @@ function PaymentsPage() {
 
     return Array.from(monthlyMap.entries())
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([_, v]) => ({
+      .map(([key, v]) => ({
+        monthKey: key,
         month: v.monthStr,
         amount: v.amount,
         expense: v.expense,
@@ -2232,6 +2239,7 @@ function SummaryView(p: {
   }>;
   onEditTx: (tx: any) => void;
   allTimeTrend: Array<{
+    monthKey: string;
     month: string;
     amount: number;
     expense: number;
@@ -2253,17 +2261,22 @@ function SummaryView(p: {
   const availableYears = useMemo(() => {
     const years = new Set<string>();
     for (const t of p.allTimeTrend || []) {
-      if (t.month && t.month.length >= 4) {
-        years.add(t.month.slice(0, 4));
+      if (t.monthKey && /^\d{4}/.test(t.monthKey)) {
+        years.add(t.monthKey.slice(0, 4));
+      }
+    }
+    for (const b of bookings) {
+      if (b.status !== "cancelled" && b.deliveryDate && /^\d{4}/.test(b.deliveryDate)) {
+        years.add(b.deliveryDate.slice(0, 4));
       }
     }
     return Array.from(years).sort((a, b) => b.localeCompare(a));
-  }, [p.allTimeTrend]);
+  }, [p.allTimeTrend, bookings]);
 
   // Compute period-specific analytics
   const periodData = useMemo(() => {
     const months = (p.allTimeTrend || []).filter((m) =>
-      selectedYear === "all" ? true : m.month.startsWith(selectedYear),
+      selectedYear === "all" ? true : m.monthKey.startsWith(selectedYear),
     );
     const validMonths = months.filter((m) => m.amount > 0 || m.expense > 0);
     const income = months.reduce((s, m) => s + m.amount, 0);
@@ -2503,7 +2516,10 @@ function SummaryView(p: {
             <div className="flex items-center gap-1 bg-secondary/80 p-0.5 rounded-xl border border-border/30 max-w-[200px] overflow-x-auto no-scrollbar shrink-0">
               <button
                 type="button"
-                onClick={() => setSelectedYear("all")}
+                onClick={() => {
+                  setSelectedYear("all");
+                  setDateFilter("all");
+                }}
                 className={cn(
                   "px-2 py-0.5 rounded-lg text-[9.5px] font-bold transition shrink-0 cursor-pointer",
                   selectedYear === "all"
@@ -2517,7 +2533,12 @@ function SummaryView(p: {
                 <button
                   key={yr}
                   type="button"
-                  onClick={() => setSelectedYear(yr)}
+                  onClick={() => {
+                    setSelectedYear(yr);
+                    if (dateFilter !== "all" && !dateFilter.startsWith(yr)) {
+                      setDateFilter("all");
+                    }
+                  }}
                   className={cn(
                     "px-2 py-0.5 rounded-lg text-[9.5px] font-bold transition shrink-0 cursor-pointer",
                     selectedYear === yr
@@ -2664,7 +2685,7 @@ function SummaryView(p: {
               </div>
               <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
                 {[...periodData.validMonths]
-                  .sort((a, b) => b.month.localeCompare(a.month))
+                  .sort((a, b) => b.monthKey.localeCompare(a.monthKey))
                   .map((m, idx) => {
                     const isProfitable = m.net >= 0;
                     const mMargin = m.amount > 0 ? Math.round((m.net / m.amount) * 100) : 0;
@@ -2817,7 +2838,7 @@ function SummaryView(p: {
             ) : (
               <div className="space-y-2">
                 {[...periodData.validMonths]
-                  .sort((a, b) => b.month.localeCompare(a.month))
+                  .sort((a, b) => b.monthKey.localeCompare(a.monthKey))
                   .map((m, idx) => {
                     const isProfitable = m.net >= 0;
                     const mMargin = m.amount > 0 ? Math.round((m.net / m.amount) * 100) : 0;
@@ -3206,8 +3227,15 @@ function SummaryView(p: {
                   onChange={(e) => setDateFilter(e.target.value)}
                   className="text-[9.5px] font-semibold bg-secondary border border-border rounded-lg px-2 py-1 text-foreground cursor-pointer outline-none"
                 >
-                  <option value="all">All Time</option>
-                  {Array.from(new Set(p.unifiedRecentTransactions.map((tx) => tx.date.slice(0, 7))))
+                  <option value="all">{selectedYear === "all" ? "All Time" : `All ${selectedYear}`}</option>
+                  {Array.from(
+                    new Set(
+                      p.unifiedRecentTransactions
+                        .filter((tx) => tx.date && /^\d{4}-\d{2}/.test(tx.date))
+                        .filter((tx) => selectedYear === "all" || tx.date.startsWith(selectedYear))
+                        .map((tx) => tx.date.slice(0, 7)),
+                    ),
+                  )
                     .sort((a, b) => b.localeCompare(a))
                     .map((ym) => (
                       <option key={ym} value={ym}>
@@ -3220,10 +3248,15 @@ function SummaryView(p: {
 
             {/* filtered list */}
             {(() => {
-              const filtered =
-                dateFilter === "all"
+              const baseList =
+                selectedYear === "all"
                   ? p.unifiedRecentTransactions
-                  : p.unifiedRecentTransactions.filter((tx) => tx.date.startsWith(dateFilter));
+                  : p.unifiedRecentTransactions.filter((tx) => tx.date?.startsWith(selectedYear));
+              const filteredAll =
+                dateFilter === "all"
+                  ? baseList
+                  : baseList.filter((tx) => tx.date?.startsWith(dateFilter));
+              const filtered = dateFilter === "all" ? filteredAll.slice(0, 50) : filteredAll;
               return filtered.length === 0 ? (
                 <p className="text-xs text-muted-foreground text-center py-6">
                   No transactions for this period
@@ -3231,23 +3264,23 @@ function SummaryView(p: {
               ) : (
                 <div className="max-h-[360px] overflow-y-auto pr-1">
                   {/* filtered summary row */}
-                  {dateFilter !== "all" && (
+                  {(dateFilter !== "all" || selectedYear !== "all") && (
                     <div className="flex justify-between text-[9.5px] font-semibold mb-2 px-1">
                       <span className="text-emerald-600 dark:text-emerald-400">
                         In:{" "}
                         {fmtINR(
-                          filtered.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0),
+                          filteredAll.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0),
                         )}
                       </span>
                       <span className="text-rose-600 dark:text-rose-400">
                         Out:{" "}
                         {fmtINR(
-                          filtered
+                          filteredAll
                             .filter((t) => t.type === "expense")
                             .reduce((s, t) => s + t.amount, 0),
                         )}
                       </span>
-                      <span className="text-muted-foreground">{filtered.length} txns</span>
+                      <span className="text-muted-foreground">{filteredAll.length} txns</span>
                     </div>
                   )}
                   <ul className="space-y-2 relative border-l border-border pl-3 ml-2">
